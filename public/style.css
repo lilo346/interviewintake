@@ -104,7 +104,12 @@ td a.strong:hover { color: var(--accent); }
 .overdue { color: var(--accent); font-weight: 600; }
 
 /* editor */
-.q-row { display: grid; grid-template-columns: 28px 1fr auto; gap: 10px; padding: 14px 0; border-bottom: 1px dashed var(--line); }
+.q-row { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; padding: 14px 0; border-bottom: 1px dashed var(--line); background: var(--card); }
+.q-left { display: flex; align-items: flex-start; gap: 4px; }
+.q-handle { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 30px; margin-top: -2px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: #b5afa5; cursor: grab; touch-action: none; }
+.q-handle:hover, .q-handle:focus-visible { color: var(--ink); background: #f1eee8; }
+.q-row.dragging { position: relative; z-index: 2; border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, .14); outline: 2px solid var(--accent); outline-offset: 4px; }
+body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select: none; }
 .q-row:first-child { padding-top: 0; }
 .q-main { display: flex; flex-direction: column; gap: 6px; }
 .q-help { font-size: .88rem; }

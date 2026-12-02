@@ -38,7 +38,10 @@
   }
   function addQuestion(q = {}, focus) {
     const row = el(`<div class="q-row" data-id="${esc(q.id || rid())}">
-      <span class="qnum"></span>
+      <div class="q-left">
+        <button type="button" class="q-handle" title="Drag to reorder (or focus and use the arrow keys)" aria-label="Drag to reorder"><svg width="12" height="18" viewBox="0 0 12 18" aria-hidden="true"><g fill="currentColor"><circle cx="3" cy="3" r="1.6"/><circle cx="9" cy="3" r="1.6"/><circle cx="3" cy="9" r="1.6"/><circle cx="9" cy="9" r="1.6"/><circle cx="3" cy="15" r="1.6"/><circle cx="9" cy="15" r="1.6"/></g></svg></button>
+        <span class="qnum"></span>
+      </div>
       <div class="q-main">
         <textarea class="q-text" rows="2" placeholder="Question">${esc(q.text)}</textarea>
         <input class="q-help" placeholder="Optional hint shown under the question" value="${esc(q.help)}">
@@ -54,6 +57,90 @@
     renumber();
     if (focus) row.querySelector('.q-text').focus();
   }
+  // Drag & drop reordering with the handle (pointer events: mouse, touch and pen).
+  // The dragged row itself is never taken out of the page; its neighbours are moved
+  // around it instead, so the browser keeps tracking the drag.
+  let drag = null;
+  qWrap.addEventListener('pointerdown', (e) => {
+    const handle = e.target.closest('.q-handle');
+    if (!handle || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    e.preventDefault();
+    try {
+      handle.setPointerCapture(e.pointerId);
+    } catch {}
+    const row = handle.closest('.q-row');
+    drag = { row, handle, id: e.pointerId, startY: e.clientY, y: e.clientY, moved: false };
+    row.classList.add('dragging');
+    document.body.classList.add('is-dragging');
+    requestAnimationFrame(autoScroll);
+  });
+  window.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    drag.y = e.clientY;
+    if (Math.abs(drag.y - drag.startY) > 6) drag.moved = true;
+    placeAt(drag.y);
+  });
+  function placeAt(y) {
+    const row = drag.row;
+    let changed = false;
+    for (let guard = 0; guard < 500; guard++) {
+      const prev = row.previousElementSibling;
+      const next = row.nextElementSibling;
+      if (prev) {
+        const b = prev.getBoundingClientRect();
+        if (y < b.top + b.height / 2) {
+          qWrap.insertBefore(prev, next); // move the row above to just below the dragged one
+          changed = true;
+          continue;
+        }
+      }
+      if (next) {
+        const b = next.getBoundingClientRect();
+        if (y > b.top + b.height / 2) {
+          qWrap.insertBefore(next, row); // move the row below to just above the dragged one
+          changed = true;
+          continue;
+        }
+      }
+      break;
+    }
+    if (changed) renumber();
+  }
+  // Scroll the page while dragging near the top or bottom edge (only once the drag has really started)
+  function autoScroll() {
+    if (!drag) return;
+    if (drag.moved) {
+      const edge = 70;
+      const dy = drag.y < edge ? -(edge - drag.y) / 4 : drag.y > innerHeight - edge ? (drag.y - (innerHeight - edge)) / 4 : 0;
+      if (dy) {
+        scrollBy(0, dy);
+        placeAt(drag.y);
+      }
+    }
+    requestAnimationFrame(autoScroll);
+  }
+  function endDrag(e) {
+    if (!drag || (e && e.pointerId !== undefined && e.pointerId !== drag.id)) return;
+    drag.row.classList.remove('dragging');
+    document.body.classList.remove('is-dragging');
+    drag.handle.focus({ preventScroll: true });
+    drag = null;
+  }
+  window.addEventListener('pointerup', endDrag);
+  window.addEventListener('pointercancel', endDrag);
+
+  // Keyboard: arrow keys on a focused handle move the question
+  qWrap.addEventListener('keydown', (e) => {
+    const handle = e.target.closest('.q-handle');
+    if (!handle || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+    e.preventDefault();
+    const row = handle.closest('.q-row');
+    if (e.key === 'ArrowUp' && row.previousElementSibling) qWrap.insertBefore(row, row.previousElementSibling);
+    if (e.key === 'ArrowDown' && row.nextElementSibling) qWrap.insertBefore(row.nextElementSibling, row);
+    renumber();
+    handle.focus();
+  });
+
   qWrap.addEventListener('click', (e) => {
     const b = e.target.closest('[data-act]');
     if (!b) return;
