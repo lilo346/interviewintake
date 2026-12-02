@@ -173,3 +173,15 @@ body.public { background: #faf8f4; }
   .card { padding: 16px; }
   .topbar { padding: 12px 16px; }
 }
+
+/* email */
+.notice.ok { background: #f1faf4; border-color: #b9dcc6; color: var(--green); }
+.notice.error { background: #fdf1ef; border-color: #f0c4bc; color: var(--accent); }
+.kv { border-collapse: collapse; margin-top: 8px; width: auto; }
+.kv td { padding: 4px 14px 4px 0; border: 0; vertical-align: top; }
+code { font-size: .88em; background: #f1eee8; padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+.email-log { margin-top: 14px; }
+.email-log ul { list-style: none; padding: 0; margin: 8px 0 0; }
+.email-log li { padding: 8px 0; border-top: 1px solid var(--line); }
+.compose textarea { font-family: var(--serif); font-size: 1rem; }
+.btn[disabled] { opacity: .5; cursor: not-allowed; }

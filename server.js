@@ -20,6 +20,8 @@ const multer = require('multer');
 const archiver = require('archiver');
 const db = require('./lib/db');
 const V = require('./lib/views');
+const mail = require('./lib/email');
+const EV = require('./lib/email-views');
 
 const PORT = process.env.PORT || 3000;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
@@ -37,6 +39,14 @@ app.use((req, res, next) => {
   res.set('X-Content-Type-Options', 'nosniff');
   res.set('Referrer-Policy', 'no-referrer'); // don't leak private interview links
   res.set('X-Frame-Options', 'DENY');
+  next();
+});
+app.use((req, res, next) => {
+  if (!process.env.BASE_URL && req.get('host')) lastBase = `${req.protocol}://${req.get('host')}`;
+  if (Date.now() - lastCheck > 15 * 60e3 && !req.path.startsWith('/cron')) {
+    lastCheck = Date.now();
+    setImmediate(() => checkReminders().catch((e) => console.error('Reminder check failed:', e)));
+  }
   next();
 });
 app.use(express.urlencoded({ extended: false, limit: '2mb' }));
@@ -133,6 +143,10 @@ function formToInterview(body, existing) {
     maxPhotos,
     questions,
     fields,
+    autoReminders: body.autoReminders === '1',
+    reminderEveryDays: Math.max(1, Math.min(60, parseInt(body.reminderEveryDays, 10) || 4)),
+    reminderMax: Math.max(0, Math.min(20, parseInt(body.reminderMax, 10) || 0)),
+    remindBeforeDeadline: body.remindBeforeDeadline === '1',
   };
   if (existing) {
     // drop answers to questions that were removed
@@ -195,12 +209,54 @@ app.get('/interviews/new', requireAdmin, (req, res) => {
   };
   res.send(V.editForm({ interview: blank, options: options(), isNew: true }));
 });
-app.post('/interviews', requireAdmin, (req, res) => {
+app.post('/interviews', requireAdmin, async (req, res) => {
   const i = db.create(formToInterview(req.body));
+  if (req.body.sendInvite === '1' && i.email && mail.configured()) {
+    const link = linkFor(req)(i);
+    const r = await mail.send(i.id, { type: 'invite', ...mail.compose('invite', i, link), link });
+    return res.redirect(`/interviews/${i.id}?msg=${r.status === 'sent' ? 'invite-sent' : 'failed'}`);
+  }
   res.redirect(`/interviews/${i.id}`);
 });
+const FLASH = {
+  'invite-sent': 'Invitation sent.',
+  'reminder-sent': 'Reminder sent.',
+  'reminders-on': 'Automatic reminders turned on.',
+  'reminders-off': 'Automatic reminders paused.',
+};
 app.get('/interviews/:id', requireAdmin, adminInterview, (req, res) => {
-  res.send(V.detail({ interview: req.interview, link: linkFor(req)(req.interview) }));
+  const i = req.interview;
+  let flash = FLASH[req.query.msg] ? { text: FLASH[req.query.msg] } : null;
+  if (req.query.msg === 'failed') {
+    const last = (i.emails || []).slice(-1)[0];
+    flash = { error: true, text: `The email could not be sent: ${last?.error || 'unknown error'}` };
+  }
+  res.send(V.detail({ interview: i, link: linkFor(req)(i), flash }));
+});
+
+// ----- Email: compose & send invitation / reminder -----
+app.get('/interviews/:id/email', requireAdmin, adminInterview, (req, res) => {
+  const i = req.interview;
+  if (!i.email) return res.redirect(`/interviews/${i.id}/edit`);
+  const type = req.query.type === 'reminder' ? 'reminder' : 'invite';
+  res.send(EV.compose({ interview: i, type, msg: mail.compose(type, i, linkFor(req)(i)) }));
+});
+app.post('/interviews/:id/email', requireAdmin, adminInterview, async (req, res) => {
+  const i = req.interview;
+  const type = req.body.type === 'reminder' ? 'reminder' : 'invite';
+  const msg = { subject: String(req.body.subject || '').slice(0, 300), body: String(req.body.body || '').slice(0, 20000) };
+  if (!i.email || !msg.subject.trim() || !msg.body.trim()) {
+    return res.status(400).send(EV.compose({ interview: i, type, msg, error: 'An email address, subject and message are all needed.' }));
+  }
+  const link = linkFor(req)(i);
+  const r = await mail.send(i.id, { type, to: i.email, ...msg, link });
+  if (r.status !== 'sent') return res.status(502).send(EV.compose({ interview: i, type, msg, error: `The email could not be sent: ${r.error}` }));
+  res.redirect(`/interviews/${i.id}?msg=${type}-sent`);
+});
+app.post('/interviews/:id/reminders', requireAdmin, adminInterview, (req, res) => {
+  const on = req.body.on === '1';
+  db.update(req.interview.id, { autoReminders: on });
+  res.redirect(`/interviews/${req.interview.id}?msg=reminders-${on ? 'on' : 'off'}`);
 });
 app.get('/interviews/:id/edit', requireAdmin, adminInterview, (req, res) => {
   res.send(V.editForm({ interview: req.interview, options: options(), isNew: false }));
@@ -221,6 +277,10 @@ app.post('/interviews/:id/duplicate', requireAdmin, adminInterview, (req, res) =
     intro: s.intro,
     photoInstructions: s.photoInstructions,
     maxPhotos: s.maxPhotos,
+    autoReminders: s.autoReminders,
+    reminderEveryDays: s.reminderEveryDays,
+    reminderMax: s.reminderMax,
+    remindBeforeDeadline: s.remindBeforeDeadline,
     notes: '',
     fields: (s.fields || []).map((f) => ({ ...f })),
     questions: s.questions.map((q) => ({ ...q, id: db.newId(4) })),
@@ -304,6 +364,88 @@ app.get('/interviews/:id/download.zip', requireAdmin, adminInterview, (req, res)
   });
   zip.finalize();
 });
+
+// ---------- Settings ----------
+const cronUrl = (req) => `${baseUrl(req)}/cron/reminders`;
+function renderSettings(req, res, flash) {
+  res.send(EV.settingsPage({ s: mail.settings(), flash, cronUrl: cronUrl(req), lastRun: db.getSettings().lastReminderCheck }));
+}
+app.get('/settings', requireAdmin, (req, res) => {
+  const msgs = { saved: { text: 'Settings saved.' }, reset: { text: 'Email wording reset to the original.' } };
+  renderSettings(req, res, msgs[req.query.msg]);
+});
+app.post('/settings', requireAdmin, (req, res) => {
+  const b = req.body;
+  let tz = String(b.timeZone || '').trim();
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+  } catch {
+    return renderSettings(req, res, { error: true, text: `"${tz}" isn't a time zone I recognise. Try one from the list, e.g. America/New_York.` });
+  }
+  const hour = (v, d) => Math.max(0, Math.min(23, Number.isFinite(parseInt(v, 10)) ? parseInt(v, 10) : d));
+  db.saveSettings({
+    replyTo: String(b.replyTo || '').trim().slice(0, 200),
+    timeZone: tz,
+    sendFromHour: hour(b.sendFromHour, 9),
+    sendUntilHour: Math.max(hour(b.sendUntilHour, 18), hour(b.sendFromHour, 9) + 1),
+    autoReminders: b.autoReminders === '1',
+    reminderEveryDays: Math.max(1, Math.min(60, parseInt(b.reminderEveryDays, 10) || 4)),
+    reminderMax: Math.max(0, Math.min(20, parseInt(b.reminderMax, 10) || 0)),
+    remindBeforeDeadline: b.remindBeforeDeadline === '1',
+    inviteSubject: String(b.inviteSubject || '').slice(0, 300) || mail.DEFAULTS.inviteSubject,
+    inviteBody: String(b.inviteBody || '').slice(0, 20000) || mail.DEFAULTS.inviteBody,
+    reminderSubject: String(b.reminderSubject || '').slice(0, 300) || mail.DEFAULTS.reminderSubject,
+    reminderBody: String(b.reminderBody || '').slice(0, 20000) || mail.DEFAULTS.reminderBody,
+  });
+  res.redirect('/settings?msg=saved');
+});
+app.post('/settings/reset-templates', requireAdmin, (req, res) => {
+  const d = mail.DEFAULTS;
+  db.saveSettings({ inviteSubject: d.inviteSubject, inviteBody: d.inviteBody, reminderSubject: d.reminderSubject, reminderBody: d.reminderBody });
+  res.redirect('/settings?msg=reset');
+});
+app.post('/settings/test-email', requireAdmin, async (req, res) => {
+  const to = String(req.body.to || '').trim();
+  try {
+    await mail.sendRaw({
+      to,
+      subject: `Test email from ${process.env.PUBLICATION_NAME || 'Interview Intake'}`,
+      body: `This is a test from your interview app.\n\nIf you're reading this, invitations and reminders will send correctly.\n\n${baseUrl(req)}`,
+    });
+    renderSettings(req, res, { text: `Test email sent to ${to}. Check that inbox (and its spam folder).` });
+  } catch (err) {
+    renderSettings(req, res, { error: true, text: `The test email failed: ${err.message}` });
+  }
+});
+
+// ---------- Automatic reminders ----------
+// The host puts the app to sleep when idle, so reminders are checked (a) by an hourly
+// scheduled job that opens /cron/reminders, and (b) whenever the app is being used.
+let lastBase = process.env.BASE_URL || '';
+let lastCheck = 0;
+let lastCronHit = 0;
+async function checkReminders() {
+  lastCheck = Date.now();
+  if (!lastBase) return { sent: 0, skipped: 'no BASE_URL yet' };
+  const base = lastBase.replace(/\/$/, '');
+  const r = await mail.runDue((i) => `${base}/i/${i.token}`);
+  if (!r.skipped) db.saveSettings({ lastReminderCheck: db.now() });
+  if (r.sent) console.log(`Sent ${r.sent} automatic reminder(s)`);
+  return r;
+}
+app.get('/cron/reminders', async (req, res) => {
+  if (!process.env.BASE_URL) lastBase = baseUrl(req);
+  if (Date.now() - lastCronHit < 10e3) return res.type('text').send('ok (checked recently)');
+  lastCronHit = Date.now();
+  try {
+    await checkReminders();
+    res.type('text').send('ok');
+  } catch (err) {
+    console.error('Reminder check failed:', err);
+    res.status(500).type('text').send('error');
+  }
+});
+setInterval(() => checkReminders().catch((e) => console.error('Reminder check failed:', e)), 15 * 60e3).unref();
 
 // ---------- Interviewee routes ----------
 function interviewee(req, res, next) {

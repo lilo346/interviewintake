@@ -5,7 +5,8 @@ A small web app for magazine interviews:
 1. **You** create an interview: who it's for, subject, magazine issue, tags, any custom fields (writer, section, word count…), a list of questions, and photo instructions.
 2. The app gives you a **private link** to send to the interviewee.
 3. **They** open the link (no account needed), answer the questions (answers autosave, so they can come back later), upload photos with captions and photo credits, and submit.
-4. **You** follow progress on the **dashboard**: interviews are grouped by issue (or subject or status), and you can filter by issue, subject, tag or status, or search across names and answers. Each interview has a page with all answers and photos, plus downloads (`.md` text or a `.zip` with text and photos).
+4. **Emails**: the app emails the invitation for you and sends reminders until they submit (see below).
+5. **You** follow progress on the **dashboard**: interviews are grouped by issue (or subject or status), and you can filter by issue, subject, tag or status, or search across names and answers. Each interview has a page with all answers and photos, plus downloads (`.md` text or a `.zip` with text and photos).
 
 ## Run it
 
@@ -29,6 +30,20 @@ Open http://localhost:3000 and log in with `ADMIN_PASSWORD`.
 | `PORT` | Port to listen on (default 3000) |
 | `DATA_DIR` | Where answers and photos are stored (default `./data`) |
 | `MAX_PHOTO_MB` | Max size per photo (default 25) |
+| `SMTP_HOST` | Mail server for sending, e.g. `smtp.hostinger.com` |
+| `SMTP_PORT` | `465` (SSL, default) or `587` |
+| `SMTP_USER` | Mailbox address emails are sent from |
+| `SMTP_PASS` | That mailbox's password |
+| `MAIL_FROM_NAME` | Optional sender name (defaults to `PUBLICATION_NAME`) |
+
+## Email invitations & reminders
+
+- **Invitation**: tick "Email the invitation" when creating an interview, or use **Send invitation** on its page (you can edit the message before it goes).
+- **Reminders**: **Send reminder now** on the interview page, plus automatic reminders every N days (up to a maximum) and 2 days before the deadline. They're only sent during the hours you choose, and stop once the interviewee submits. You can pause them for any interview.
+- **Settings** page: reply-to address, time zone and sending hours, reminder defaults, and the wording of both emails (with placeholders like `{first_name}` and `{link}`). There's also a "Send test email" button.
+- The email history for each interview shows every email sent and any that failed.
+
+The app sleeps when nobody is using it, so set up an **hourly scheduled job** that opens `https://YOUR-DOMAIN/cron/reminders` (e.g. `curl -fsS https://YOUR-DOMAIN/cron/reminders`). Reminders are also checked whenever someone uses the app.
 
 ## Features
 
