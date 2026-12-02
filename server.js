@@ -17,7 +17,6 @@ if (fs.existsSync(envFile)) {
 
 const express = require('express');
 const multer = require('multer');
-const archiver = require('archiver');
 const db = require('./lib/db');
 const V = require('./lib/views');
 const mail = require('./lib/email');
@@ -348,10 +347,11 @@ function toMarkdown(i) {
 app.get('/interviews/:id/export.md', requireAdmin, adminInterview, (req, res) => {
   res.attachment(`${slug(req.interview.name)}-interview.md`).type('text/markdown').send(toMarkdown(req.interview));
 });
-app.get('/interviews/:id/download.zip', requireAdmin, adminInterview, (req, res) => {
+app.get('/interviews/:id/download.zip', requireAdmin, adminInterview, async (req, res) => {
   const i = req.interview;
+  const { ZipArchive } = await import('archiver'); // archiver 8+ is an ES module
   res.attachment(`${slug(i.name)}-interview.zip`);
-  const zip = archiver('zip', { zlib: { level: 1 } });
+  const zip = new ZipArchive({ zlib: { level: 1 } });
   zip.on('error', (err) => {
     console.error(err);
     res.end();
