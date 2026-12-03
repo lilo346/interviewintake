@@ -8,6 +8,15 @@ A small web app for magazine interviews:
 4. **Emails**: the app emails the invitation for you and sends reminders until they submit (see below).
 5. **You** follow progress on the **dashboard**: interviews are grouped by issue (or subject or status), and you can filter by issue, subject, tag or status, or search across names and answers. Each interview has a page with all answers and photos, plus downloads (`.md` text or a `.zip` with text and photos).
 
+## Exporting
+
+- **Per interview**: download the text (`.md`) or a `.zip` with the text, a Word/Google-Docs-friendly `.html` document and all photos.
+- **Per issue**: on the dashboard (grouped by issue) each issue has **Export issue (.zip)**. **Export these** downloads whatever the current filters show (e.g. one issue, submitted only). The zip holds a combined document of every interview (opens in Word, Google Docs or a browser for printing), a Markdown version, a `summary.csv` for spreadsheets, and a folder per interview with its text and photos.
+
+## WordPress
+
+Settings → **WordPress**: enter the blog address, a WordPress username (Author, Editor or Administrator) and an **Application Password** (WordPress → Users → Profile → Application Passwords). Then each interview has **Send to WordPress**, which uploads the photos (with captions and credits), and creates a **draft** post: Q&A with bold questions or headings, photos spread through the article or at the end, the first photo as featured image, a category and the interview's tags. Nothing is published until you publish it in WordPress. The connection can also be set with the `WP_URL`, `WP_USER` and `WP_APP_PASSWORD` environment variables.
+
 ## Run it
 
 Requires Node.js 18+.

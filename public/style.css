@@ -190,3 +190,12 @@ code { font-size: .88em; background: #f1eee8; padding: 1px 5px; border-radius: 4
 .email-log li { padding: 8px 0; border-top: 1px solid var(--line); }
 .compose textarea { font-family: var(--serif); font-size: 1rem; }
 .btn[disabled] { opacity: .5; cursor: not-allowed; }
+
+/* export & publish */
+.group-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 8px; }
+.group-head h2 { margin: 0; }
+.wp-preview { font-family: var(--serif); font-size: 1.02rem; }
+.wp-preview figure { margin: 16px 0; }
+.wp-preview img { max-width: 100%; max-height: 320px; display: block; border-radius: 4px; }
+.wp-preview figcaption { font-family: var(--sans); font-size: .85rem; color: var(--muted); margin-top: 4px; }
+.wp-preview h3 { margin-top: 1.2em; }

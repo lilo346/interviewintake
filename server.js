@@ -21,6 +21,9 @@ const db = require('./lib/db');
 const V = require('./lib/views');
 const mail = require('./lib/email');
 const EV = require('./lib/email-views');
+const X = require('./lib/exporter');
+const WP = require('./lib/wordpress');
+const PV = require('./lib/publish-views');
 
 const PORT = process.env.PORT || 3000;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
@@ -162,22 +165,25 @@ function adminInterview(req, res, next) {
 }
 
 // ---------- Admin routes ----------
-app.get('/', requireAdmin, (req, res) => {
-  const f = {
-    q: String(req.query.q || '').trim(),
-    issue: req.query.issue || '',
-    subject: req.query.subject || '',
-    status: req.query.status || '',
-    tag: req.query.tag || '',
-    group: req.query.group || 'issue',
+// Dashboard filters (also used by exports). '__none__' means "not set".
+function readFilters(query) {
+  const str = (v) => (typeof v === 'string' ? v : '');
+  return {
+    q: str(query.q).trim(),
+    issue: str(query.issue),
+    subject: str(query.subject),
+    status: str(query.status),
+    tag: str(query.tag),
+    group: str(query.group) || 'issue',
   };
-  const all = db.all();
-  const counts = { total: all.length, not_started: 0, opened: 0, in_progress: 0, submitted: 0 };
-  all.forEach((i) => (counts[i.status] = (counts[i.status] || 0) + 1));
+}
+const matches = (value, want) => !want || (want === '__none__' ? !value : value === want);
+function filterInterviews(f) {
   const ql = f.q.toLowerCase();
-  const list = all
-    .filter((i) => !f.issue || i.issue === f.issue)
-    .filter((i) => !f.subject || i.subject === f.subject)
+  return db
+    .all()
+    .filter((i) => matches(i.issue, f.issue))
+    .filter((i) => matches(i.subject, f.subject))
     .filter((i) => !f.status || i.status === f.status)
     .filter((i) => !f.tag || (i.tags || []).includes(f.tag))
     .filter((i) => {
@@ -188,7 +194,27 @@ app.get('/', requireAdmin, (req, res) => {
       return hay.includes(ql);
     })
     .sort((a, b) => (b.lastActivityAt || b.updatedAt).localeCompare(a.lastActivityAt || a.updatedAt));
-  res.send(V.dashboard({ interviews: list, filters: f, options: options(), counts, linkFor: linkFor(req) }));
+}
+app.get('/', requireAdmin, (req, res) => {
+  const f = readFilters(req.query);
+  const all = db.all();
+  const counts = { total: all.length, not_started: 0, opened: 0, in_progress: 0, submitted: 0 };
+  all.forEach((i) => (counts[i.status] = (counts[i.status] || 0) + 1));
+  res.send(V.dashboard({ interviews: filterInterviews(f), filters: f, options: options(), counts, linkFor: linkFor(req) }));
+});
+
+// Export many interviews (an issue, a subject, or whatever the dashboard filters show)
+app.get('/export.zip', requireAdmin, async (req, res) => {
+  const f = readFilters(req.query);
+  // Same order as in the magazine planning: by name within the selection
+  const list = filterInterviews(f).sort((a, b) => a.name.localeCompare(b.name));
+  if (!list.length) return res.status(404).send(V.notFound('No interviews match this export.'));
+  const none = (v, label) => (v === '__none__' ? label : v);
+  const title =
+    [none(f.issue, 'No issue'), none(f.subject, 'No subject'), f.tag && `Tag ${f.tag}`, f.status && (V.STATUS[f.status] || [f.status])[0], f.q && `Search "${f.q}"`]
+      .filter(Boolean)
+      .join(' - ') || 'All interviews';
+  await X.collectionZip(res, title, list);
 });
 
 const DEFAULT_QUESTIONS = [
@@ -222,6 +248,7 @@ const FLASH = {
   'reminder-sent': 'Reminder sent.',
   'reminders-on': 'Automatic reminders turned on.',
   'reminders-off': 'Automatic reminders paused.',
+  'wp-sent': 'Draft created in WordPress. Open it from the Publish box to review and publish.',
 };
 app.get('/interviews/:id', requireAdmin, adminInterview, (req, res) => {
   const i = req.interview;
@@ -230,6 +257,7 @@ app.get('/interviews/:id', requireAdmin, adminInterview, (req, res) => {
     const last = (i.emails || []).slice(-1)[0];
     flash = { error: true, text: `The email could not be sent: ${last?.error || 'unknown error'}` };
   }
+  if (req.query.msg === 'wp-sent' && req.query.warn) flash = { text: `${FLASH['wp-sent']} Note: ${String(req.query.warn).slice(0, 1000)}` };
   res.send(V.detail({ interview: i, link: linkFor(req)(i), flash }));
 });
 
@@ -303,13 +331,7 @@ app.post('/interviews/:id/delete', requireAdmin, adminInterview, (req, res) => {
   res.redirect('/');
 });
 
-function photoPath(i, ph) {
-  return path.join(db.UPLOAD_DIR, i.id, ph.filename);
-}
-const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'interview';
-function downloadName(i, ph, n) {
-  return `${String(n).padStart(2, '0')}-${slug(i.name)}${path.extname(ph.filename)}`;
-}
+const { photoPath, downloadName, slug } = X;
 app.get('/interviews/:id/photos/:pid', requireAdmin, adminInterview, (req, res) => {
   const i = req.interview;
   const idx = i.photos.findIndex((p) => p.id === req.params.pid);
@@ -319,50 +341,61 @@ app.get('/interviews/:id/photos/:pid', requireAdmin, adminInterview, (req, res) 
   res.sendFile(photoPath(i, ph));
 });
 
-function toMarkdown(i) {
-  const lines = [`# Interview with ${i.name}`, ''];
-  const meta = [
-    ['Subject', i.subject],
-    ['Issue', i.issue],
-    ['Email', i.email],
-    ['Tags', (i.tags || []).join(', ')],
-    ...(i.fields || []).map((f) => [f.label, f.value]),
-    ['Status', (V.STATUS[i.status] || [i.status])[0]],
-    ['Submitted', i.submittedAt ? V.fmtDate(i.submittedAt, true) : ''],
-  ].filter(([, v]) => v);
-  meta.forEach(([k, v]) => lines.push(`- **${k}:** ${v}`));
-  lines.push('');
-  i.questions.forEach((q, n) => {
-    lines.push(`## ${n + 1}. ${q.text}`, '', (i.answers[q.id] || '').trim() || '_No answer_', '');
-  });
-  if (i.photos.length) {
-    lines.push('## Photos', '');
-    i.photos.forEach((ph, n) => {
-      lines.push(`${n + 1}. **${downloadName(i, ph, n + 1)}**${ph.caption ? ` — ${ph.caption}` : ''}${ph.credit ? ` (Photo: ${ph.credit})` : ''}`);
-    });
-    lines.push('');
-  }
-  return lines.join('\n');
-}
 app.get('/interviews/:id/export.md', requireAdmin, adminInterview, (req, res) => {
-  res.attachment(`${slug(req.interview.name)}-interview.md`).type('text/markdown').send(toMarkdown(req.interview));
+  res.attachment(`${slug(req.interview.name)}-interview.md`).type('text/markdown').send(X.toMarkdown(req.interview));
 });
-app.get('/interviews/:id/download.zip', requireAdmin, adminInterview, async (req, res) => {
+app.get('/interviews/:id/download.zip', requireAdmin, adminInterview, (req, res) => X.interviewZip(res, req.interview));
+
+// ---------- WordPress ----------
+function wpOptions(body) {
+  return {
+    title: String(body.title || '').trim().slice(0, 300),
+    intro: String(body.intro || '').slice(0, 5000),
+    categoryId: parseInt(body.categoryId, 10) || '',
+    questionStyle: body.questionStyle === 'heading' ? 'heading' : 'bold',
+    photos: ['spread', 'end', 'none'].includes(body.photos) ? body.photos : 'spread',
+    featured: body.featured === '1',
+    useTags: body.useTags === '1',
+  };
+}
+// Preview of the post body, with the photos shown from this app
+function wpPreview(i, o) {
+  const media = o.photos === 'none' ? [] : i.photos.map((ph) => ({ id: 0, url: `/interviews/${i.id}/photos/${ph.id}`, caption: WP.captionFor(ph) }));
+  const body = WP.buildContent(i, { ...o, media: o.featured ? media.slice(1) : media, photoPlacement: o.photos });
+  const featured = o.featured && media[0] ? `<p class="muted small">Featured image:</p><figure><img src="${media[0].url}" alt=""></figure><hr>` : '';
+  return featured + body.replace(/<!-- \/?wp:[^>]*-->\n?/g, '');
+}
+async function renderWpPage(req, res, extra = {}) {
   const i = req.interview;
-  const { ZipArchive } = await import('archiver'); // archiver 8+ is an ES module
-  res.attachment(`${slug(i.name)}-interview.zip`);
-  const zip = new ZipArchive({ zlib: { level: 1 } });
-  zip.on('error', (err) => {
-    console.error(err);
-    res.end();
-  });
-  zip.pipe(res);
-  zip.append(toMarkdown(i), { name: 'interview.md' });
-  i.photos.forEach((ph, n) => {
-    const p = photoPath(i, ph);
-    if (fs.existsSync(p)) zip.file(p, { name: `photos/${downloadName(i, ph, n + 1)}` });
-  });
-  zip.finalize();
+  let cats = null;
+  try {
+    cats = await WP.categories();
+  } catch (err) {
+    extra.error = extra.error || `Couldn't load categories from WordPress: ${err.message}`;
+  }
+  const values = extra.values || {};
+  const o = { ...wpOptions({ photos: 'spread', featured: '1', useTags: '1' }), ...values };
+  res.send(PV.sendPage({ interview: i, cats, previewHtml: wpPreview(i, o), ...extra }));
+}
+app.get('/interviews/:id/wordpress', requireAdmin, adminInterview, (req, res) => {
+  if (!WP.configured()) return res.redirect('/settings#wordpress');
+  renderWpPage(req, res);
+});
+app.post('/interviews/:id/wordpress', requireAdmin, adminInterview, async (req, res) => {
+  if (!WP.configured()) return res.redirect('/settings#wordpress');
+  const i = req.interview;
+  const o = wpOptions(req.body);
+  if (!o.title) return renderWpPage(req, res, { error: 'Please give the post a title.', values: o });
+  try {
+    const r = await WP.sendInterview(i, o);
+    const fresh = db.get(i.id);
+    db.update(i.id, { wordpress: [...(fresh.wordpress || []), { ...r.post, at: db.now(), photos: r.photos }] });
+    const warn = r.warnings.length ? `&warn=${encodeURIComponent(r.warnings.join(' '))}` : '';
+    res.redirect(`/interviews/${i.id}?msg=wp-sent${warn}`);
+  } catch (err) {
+    console.error('WordPress send failed:', err.message);
+    renderWpPage(req, res, { error: err instanceof WP.WPError ? err.message : `Something went wrong: ${err.message}`, values: o });
+  }
 });
 
 // ---------- Settings ----------
@@ -371,7 +404,7 @@ function renderSettings(req, res, flash) {
   res.send(EV.settingsPage({ s: mail.settings(), flash, cronUrl: cronUrl(req), lastRun: db.getSettings().lastReminderCheck }));
 }
 app.get('/settings', requireAdmin, (req, res) => {
-  const msgs = { saved: { text: 'Settings saved.' }, reset: { text: 'Email wording reset to the original.' } };
+  const msgs = { saved: { text: 'Settings saved.' }, reset: { text: 'Email wording reset to the original.' }, 'wp-removed': { text: 'WordPress disconnected.' } };
   renderSettings(req, res, msgs[req.query.msg]);
 });
 app.post('/settings', requireAdmin, (req, res) => {
@@ -398,6 +431,24 @@ app.post('/settings', requireAdmin, (req, res) => {
     reminderBody: String(b.reminderBody || '').slice(0, 20000) || mail.DEFAULTS.reminderBody,
   });
   res.redirect('/settings?msg=saved');
+});
+app.post('/settings/wordpress', requireAdmin, async (req, res) => {
+  let url = String(req.body.wpUrl || '').trim().replace(/\/+$/, '').replace(/\/wp-admin.*$/, '');
+  if (url && !/^https?:\/\//i.test(url)) url = 'https://' + url;
+  const patch = { wpUrl: url.slice(0, 300), wpUser: String(req.body.wpUser || '').trim().slice(0, 200) };
+  const pass = String(req.body.wpAppPassword || '').trim();
+  if (pass) patch.wpAppPassword = pass.slice(0, 200);
+  db.saveSettings(patch);
+  try {
+    const me = await WP.testConnection();
+    renderSettings(req, res, { text: `WordPress connected as ${me.name}${me.roles ? ` (${me.roles})` : ''}. You can now send interviews as draft posts.` });
+  } catch (err) {
+    renderSettings(req, res, { error: true, text: `Saved, but the connection test failed: ${err.message}` });
+  }
+});
+app.post('/settings/wordpress/remove', requireAdmin, (req, res) => {
+  db.saveSettings({ wpUrl: '', wpUser: '', wpAppPassword: '' });
+  res.redirect('/settings?msg=wp-removed');
 });
 app.post('/settings/reset-templates', requireAdmin, (req, res) => {
   const d = mail.DEFAULTS;
