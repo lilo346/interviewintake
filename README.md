@@ -63,6 +63,7 @@ The app sleeps when nobody is using it, so set up an **hourly scheduled job** th
 - Photo uploads (JPG, PNG, HEIC, WebP, GIF, TIFF) with caption + credit, at original quality
 - After submitting, the interviewee's page is locked. You can **reopen** it, **generate a new link** (the old one stops working), **duplicate** an interview to reuse its questions for someone else, or delete it.
 - Private notes only you can see
+- Light and dark mode: follows your device setting by default; the ☾/☀ button (top bar, or top-right corner on interviewee pages) switches it and remembers your choice in that browser
 
 ## Hosting
 
