@@ -307,3 +307,14 @@ code { font-size: .88em; background: var(--subtle); padding: 1px 5px; border-rad
   :root:not([data-theme="light"]) .theme-toggle .icon-sun { display: inline; }
   :root:not([data-theme="light"]) .theme-toggle .icon-moon { display: none; }
 }
+
+/* templates */
+.template-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; }
+.template-card { display: flex; flex-direction: column; gap: 10px; }
+.template-card h2 a.plain { color: inherit; text-decoration: none; }
+.template-card h2 a.plain:hover { color: var(--accent); }
+.template-qs { margin: 0; padding-left: 0; list-style-position: inside; color: var(--ink); flex: 1; }
+.template-qs li { margin: 2px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.template-qs li.more { list-style: none; }
+.template-pick { border-color: var(--accent); }
+@media (max-width: 600px) { .template-grid { grid-template-columns: 1fr; } }

@@ -8,6 +8,10 @@ A small web app for magazine interviews:
 4. **Emails**: the app emails the invitation for you and sends reminders until they submit (see below).
 5. **You** follow progress on the **dashboard**: interviews are grouped by issue (or subject or status), and you can filter by issue, subject, tag or status, or search across names and answers. Each interview has a page with all answers and photos, plus downloads (`.md` text or a `.zip` with text and photos).
 
+## Question templates
+
+**Templates** (top bar) holds reusable starting points for interviews: questions (with hints and required flags, drag to reorder), the intro message, photo settings, and optional pre-filled subject, tags and custom fields. When you start a new interview, pick a template at the top of the form (or **Blank**); the default one is pre-selected. Switching template keeps the name, email and issue you've typed. Changes you make on an interview only affect that interview, and editing a template never changes interviews already created from it. Any interview's questions can be turned into a template with **Save questions as a template**. The questions every interview used to start with are kept as the "Standard interview" template.
+
 ## Exporting
 
 - **Per interview**: download the text (`.md`) or a `.zip` with the text, a Word/Google-Docs-friendly `.html` document and all photos.

@@ -18,8 +18,9 @@
     setTimeout(() => (b.textContent = old), 1500);
   });
 
-  const form = document.getElementById('interview-form');
+  const form = document.querySelector('form[data-editor]');
   if (!form) return;
+  const isTemplate = form.dataset.editor === 'template';
 
   const el = (html) => {
     const t = document.createElement('template');
@@ -148,7 +149,7 @@
     if (b.dataset.act === 'up' && row.previousElementSibling) qWrap.insertBefore(row, row.previousElementSibling);
     if (b.dataset.act === 'down' && row.nextElementSibling) qWrap.insertBefore(row.nextElementSibling, row);
     if (b.dataset.act === 'del') {
-      if (row.querySelector('.q-text').value.trim() && !confirm('Remove this question? Any answer to it will be removed too.')) return;
+      if (row.querySelector('.q-text').value.trim() && !confirm(isTemplate ? 'Remove this question from the template?' : 'Remove this question? Any answer to it will be removed too.')) return;
       row.remove();
     }
     renumber();
@@ -182,6 +183,25 @@
   }
   JSON.parse(document.getElementById('fieldsJson').value || '[]').forEach((f) => addField(f));
   document.getElementById('add-field').onclick = () => addField({}, true);
+
+  // ----- Template picker (new interview): reload with the chosen template, keeping what's typed -----
+  const picker = document.getElementById('template-select');
+  if (picker) {
+    const startQs = JSON.stringify([...qWrap.children].map((r) => r.querySelector('.q-text').value));
+    picker.addEventListener('change', () => {
+      const nowQs = JSON.stringify([...qWrap.children].map((r) => r.querySelector('.q-text').value));
+      if (nowQs !== startQs && !confirm('Switch template? Your changes to the questions will be replaced.')) {
+        picker.value = picker.querySelector('option[selected]')?.value || picker.options[0].value;
+        return;
+      }
+      const qs = new URLSearchParams({ template: picker.value });
+      ['name', 'email', 'subject', 'issue', 'tags', 'deadline'].forEach((n) => {
+        const v = form.elements[n] && form.elements[n].value.trim();
+        if (v && !(form.elements[n].dataset.fromTemplate === v)) qs.set(n, v);
+      });
+      location.href = '/interviews/new?' + qs.toString();
+    });
+  }
 
   form.addEventListener('submit', () => {
     document.getElementById('questionsJson').value = JSON.stringify(

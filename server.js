@@ -21,6 +21,7 @@ const db = require('./lib/db');
 const V = require('./lib/views');
 const mail = require('./lib/email');
 const EV = require('./lib/email-views');
+const TV = require('./lib/template-views');
 const X = require('./lib/exporter');
 const WP = require('./lib/wordpress');
 const PV = require('./lib/publish-views');
@@ -119,25 +120,37 @@ function parseJSON(s, fallback) {
     return fallback;
   }
 }
-function formToInterview(body, existing) {
-  const questions = parseJSON(body.questionsJson, [])
+function parseQuestions(json) {
+  const list = parseJSON(json, []);
+  return (Array.isArray(list) ? list : [])
     .filter((q) => q && String(q.text || '').trim())
+    .slice(0, 200)
     .map((q) => ({
       id: /^[a-f0-9]{8,}$/.test(q.id || '') ? q.id : db.newId(4),
       text: String(q.text).trim().slice(0, 2000),
       help: String(q.help || '').trim().slice(0, 1000),
       required: !!q.required,
     }));
-  const fields = parseJSON(body.fieldsJson, [])
+}
+function parseFields(json) {
+  const list = parseJSON(json, []);
+  return (Array.isArray(list) ? list : [])
     .filter((f) => f && String(f.label || '').trim())
+    .slice(0, 50)
     .map((f) => ({ label: String(f.label).trim().slice(0, 100), value: String(f.value || '').trim().slice(0, 500) }));
-  const maxPhotos = Math.max(0, Math.min(100, parseInt(body.maxPhotos, 10) || 0));
+}
+const parseTags = (s) => uniq(String(s || '').split(',').map((t) => t.trim().slice(0, 50)));
+const parseMaxPhotos = (v) => Math.max(0, Math.min(100, Number.isFinite(parseInt(v, 10)) ? parseInt(v, 10) : 10));
+function formToInterview(body, existing) {
+  const questions = parseQuestions(body.questionsJson);
+  const fields = parseFields(body.fieldsJson);
+  const maxPhotos = parseMaxPhotos(body.maxPhotos);
   const out = {
     name: String(body.name || '').trim().slice(0, 200) || 'Untitled',
     email: String(body.email || '').trim().slice(0, 200),
     subject: String(body.subject || '').trim().slice(0, 200),
     issue: String(body.issue || '').trim().slice(0, 200),
-    tags: uniq(String(body.tags || '').split(',').map((t) => t.trim().slice(0, 50))),
+    tags: parseTags(body.tags),
     deadline: /^\d{4}-\d{2}-\d{2}$/.test(body.deadline || '') ? body.deadline : '',
     intro: String(body.intro || '').slice(0, 10000),
     photoInstructions: String(body.photoInstructions || '').slice(0, 5000),
@@ -217,22 +230,33 @@ app.get('/export.zip', requireAdmin, async (req, res) => {
   await X.collectionZip(res, title, list);
 });
 
-const DEFAULT_QUESTIONS = [
-  'Tell us a little about yourself and what you do.',
-  'How did you get started?',
-  'What are you working on right now that excites you?',
-  'What has been the biggest challenge along the way, and how did you handle it?',
-  'What would you like our readers to know or take away?',
-  'Where can readers find you or learn more?',
-];
 app.get('/interviews/new', requireAdmin, (req, res) => {
+  const templates = db.templates();
+  const q = (k) => (typeof req.query[k] === 'string' ? req.query[k].trim().slice(0, 200) : '');
+  let templateId = q('template') || db.defaultTemplateId();
+  let t = templateId === 'blank' ? null : db.getTemplate(templateId);
+  if (!t && templateId !== 'blank') {
+    t = templates[0] || null;
+    templateId = t ? t.id : 'blank';
+  }
   const blank = {
-    maxPhotos: 10,
-    questions: DEFAULT_QUESTIONS.map((text) => ({ id: db.newId(4), text, help: '', required: false })),
-    fields: [],
-    tags: [],
+    name: q('name'),
+    email: q('email'),
+    issue: q('issue'),
+    deadline: /^\d{4}-\d{2}-\d{2}$/.test(q('deadline')) ? q('deadline') : '',
+    subject: q('subject') || (t && t.subject) || '',
+    tags: q('tags') ? parseTags(q('tags')) : [...((t && t.tags) || [])],
+    maxPhotos: t ? t.maxPhotos : 10,
+    intro: t ? t.intro : '',
+    photoInstructions: t ? t.photoInstructions : '',
+    questions: t ? t.questions.map((x) => ({ ...x, id: db.newId(4) })) : [],
+    fields: t ? (t.fields || []).map((f) => ({ ...f })) : [],
   };
-  res.send(V.editForm({ interview: blank, options: options(), isNew: true }));
+  const fromTemplate = {
+    subject: !q('subject') && t && t.subject ? t.subject : '',
+    tags: !q('tags') && t && (t.tags || []).length ? t.tags.join(', ') : '',
+  };
+  res.send(V.editForm({ interview: blank, options: options(), isNew: true, templates, templateId, fromTemplate }));
 });
 app.post('/interviews', requireAdmin, async (req, res) => {
   const i = db.create(formToInterview(req.body));
@@ -396,6 +420,98 @@ app.post('/interviews/:id/wordpress', requireAdmin, adminInterview, async (req, 
     console.error('WordPress send failed:', err.message);
     renderWpPage(req, res, { error: err instanceof WP.WPError ? err.message : `Something went wrong: ${err.message}`, values: o });
   }
+});
+
+app.post('/interviews/:id/save-template', requireAdmin, adminInterview, (req, res) => {
+  const i = req.interview;
+  const base = i.subject ? `${i.subject} template` : `Template from ${i.name}`;
+  const names = new Set(db.templates().map((t) => t.name));
+  let name = base;
+  for (let n = 2; names.has(name); n++) name = `${base} (${n})`;
+  const t = db.saveTemplate(null, {
+    name,
+    description: `Made from the interview with ${i.name}.`,
+    questions: i.questions.map((q) => ({ ...q, id: db.newId(4) })),
+    intro: i.intro || '',
+    photoInstructions: i.photoInstructions || '',
+    maxPhotos: i.maxPhotos ?? 10,
+    subject: i.subject || '',
+    tags: [...(i.tags || [])],
+    fields: (i.fields || []).map((f) => ({ label: f.label, value: '' })),
+  });
+  res.redirect(`/templates/${t.id}/edit?msg=from-interview`);
+});
+
+// ---------- Question templates ----------
+function formToTemplate(b) {
+  return {
+    name: String(b.tname || '').trim().slice(0, 120) || 'Untitled template',
+    description: String(b.description || '').trim().slice(0, 300),
+    subject: String(b.subject || '').trim().slice(0, 200),
+    tags: parseTags(b.tags),
+    fields: parseFields(b.fieldsJson),
+    questions: parseQuestions(b.questionsJson),
+    intro: String(b.intro || '').slice(0, 10000),
+    photoInstructions: String(b.photoInstructions || '').slice(0, 5000),
+    maxPhotos: parseMaxPhotos(b.maxPhotos),
+  };
+}
+function setDefault(id, on) {
+  if (on) db.saveSettings({ defaultTemplateId: id });
+  else if (db.defaultTemplateId() === id) db.saveSettings({ defaultTemplateId: '' });
+}
+function adminTemplate(req, res, next) {
+  const t = db.getTemplate(req.params.tid);
+  if (!t) return res.status(404).send(V.notFound('Template not found.'));
+  req.template = t;
+  next();
+}
+const TFLASH = {
+  saved: 'Template saved.',
+  created: 'Template created.',
+  deleted: 'Template deleted.',
+  copied: 'Template duplicated. Rename it and make your changes.',
+  'default': 'Default template updated.',
+  'from-interview': "Template created from this interview's questions. Give it a name and adjust it if you like.",
+};
+app.get('/templates', requireAdmin, (req, res) => {
+  res.send(TV.list({ templates: db.templates(), defaultId: db.defaultTemplateId(), flash: TFLASH[req.query.msg] }));
+});
+app.get('/templates/new', requireAdmin, (req, res) => {
+  const t = { name: '', description: '', questions: [], intro: '', photoInstructions: '', maxPhotos: 10, subject: '', tags: [], fields: [] };
+  res.send(TV.form({ template: t, isNew: true, options: options(), isDefault: false }));
+});
+app.post('/templates', requireAdmin, (req, res) => {
+  const t = db.saveTemplate(null, formToTemplate(req.body));
+  setDefault(t.id, req.body.makeDefault === '1');
+  res.redirect('/templates?msg=created');
+});
+app.get('/templates/:tid/edit', requireAdmin, adminTemplate, (req, res) => {
+  const t = req.template;
+  res.send(TV.form({ template: t, isNew: false, options: options(), isDefault: db.defaultTemplateId() === t.id, flash: TFLASH[req.query.msg] }));
+});
+app.post('/templates/:tid', requireAdmin, adminTemplate, (req, res) => {
+  db.saveTemplate(req.template.id, formToTemplate(req.body));
+  setDefault(req.template.id, req.body.makeDefault === '1');
+  res.redirect('/templates?msg=saved');
+});
+app.post('/templates/:tid/duplicate', requireAdmin, adminTemplate, (req, res) => {
+  const s = req.template;
+  const t = db.saveTemplate(null, {
+    ...JSON.parse(JSON.stringify(s)),
+    id: undefined,
+    name: `${s.name} (copy)`,
+    questions: s.questions.map((q) => ({ ...q, id: db.newId(4) })),
+  });
+  res.redirect(`/templates/${t.id}/edit?msg=copied`);
+});
+app.post('/templates/:tid/default', requireAdmin, adminTemplate, (req, res) => {
+  setDefault(req.template.id, true);
+  res.redirect('/templates?msg=default');
+});
+app.post('/templates/:tid/delete', requireAdmin, adminTemplate, (req, res) => {
+  db.removeTemplate(req.template.id);
+  res.redirect('/templates?msg=deleted');
 });
 
 // ---------- Settings ----------
