@@ -211,7 +211,7 @@ function filterInterviews(f) {
 app.get('/', requireAdmin, (req, res) => {
   const f = readFilters(req.query);
   const all = db.all();
-  const counts = { total: all.length, not_started: 0, opened: 0, in_progress: 0, submitted: 0 };
+  const counts = { total: all.length, draft: 0, not_started: 0, opened: 0, in_progress: 0, submitted: 0 };
   all.forEach((i) => (counts[i.status] = (counts[i.status] || 0) + 1));
   res.send(V.dashboard({ interviews: filterInterviews(f), filters: f, options: options(), counts, linkFor: linkFor(req) }));
 });
@@ -258,16 +258,39 @@ app.get('/interviews/new', requireAdmin, (req, res) => {
   };
   res.send(V.editForm({ interview: blank, options: options(), isNew: true, templates, templateId, fromTemplate }));
 });
-app.post('/interviews', requireAdmin, async (req, res) => {
-  const i = db.create(formToInterview(req.body));
-  if (req.body.sendInvite === '1' && i.email && mail.configured()) {
+// Turn a draft into a live interview (link on), optionally emailing the invitation. Returns the flash code.
+async function goLive(req, i, sendInvite) {
+  const wasDraft = i.status === 'draft';
+  if (wasDraft) i = db.update(i.id, { status: 'not_started' });
+  if (sendInvite && i.email && mail.configured()) {
     const link = linkFor(req)(i);
     const r = await mail.send(i.id, { type: 'invite', ...mail.compose('invite', i, link), link });
-    return res.redirect(`/interviews/${i.id}?msg=${r.status === 'sent' ? 'invite-sent' : 'failed'}`);
+    return r.status === 'sent' ? 'invite-sent' : 'failed';
   }
-  res.redirect(`/interviews/${i.id}`);
+  return wasDraft ? 'ready' : '';
+}
+app.post('/interviews', requireAdmin, async (req, res) => {
+  const draft = req.body.ready === '0';
+  const i = db.create({ ...formToInterview(req.body), ...(draft ? { status: 'draft' } : {}) });
+  if (draft) return res.redirect(`/interviews/${i.id}?msg=draft-saved`);
+  const msg = await goLive(req, i, req.body.sendInvite === '1');
+  res.redirect(`/interviews/${i.id}${msg && msg !== 'ready' ? `?msg=${msg}` : ''}`);
+});
+app.post('/interviews/:id/ready', requireAdmin, adminInterview, async (req, res) => {
+  if (req.interview.status !== 'draft') return res.redirect(`/interviews/${req.interview.id}`);
+  const msg = await goLive(req, req.interview, req.body.sendInvite === '1');
+  res.redirect(`/interviews/${req.interview.id}?msg=${msg}`);
+});
+app.post('/interviews/:id/to-draft', requireAdmin, adminInterview, (req, res) => {
+  // Only before the interviewee has opened the link
+  if (req.interview.status === 'not_started' && !req.interview.firstOpenedAt) db.update(req.interview.id, { status: 'draft' });
+  res.redirect(`/interviews/${req.interview.id}?msg=${db.get(req.interview.id).status === 'draft' ? 'to-draft' : 'cant-draft'}`);
 });
 const FLASH = {
+  'draft-saved': "Draft saved. The link stays switched off until you click Make ready.",
+  ready: 'The interview is ready: the link now works. Send it to the interviewee whenever you like.',
+  'to-draft': 'Moved back to drafts. The link is switched off until you make it ready again.',
+  'cant-draft': "This interview has already been opened, so it can't go back to being a draft.",
   'invite-sent': 'Invitation sent.',
   'reminder-sent': 'Reminder sent.',
   'reminders-on': 'Automatic reminders turned on.',
@@ -288,12 +311,14 @@ app.get('/interviews/:id', requireAdmin, adminInterview, (req, res) => {
 // ----- Email: compose & send invitation / reminder -----
 app.get('/interviews/:id/email', requireAdmin, adminInterview, (req, res) => {
   const i = req.interview;
+  if (i.status === 'draft') return res.redirect(`/interviews/${i.id}`);
   if (!i.email) return res.redirect(`/interviews/${i.id}/edit`);
   const type = req.query.type === 'reminder' ? 'reminder' : 'invite';
   res.send(EV.compose({ interview: i, type, msg: mail.compose(type, i, linkFor(req)(i)) }));
 });
 app.post('/interviews/:id/email', requireAdmin, adminInterview, async (req, res) => {
   const i = req.interview;
+  if (i.status === 'draft') return res.redirect(`/interviews/${i.id}`);
   const type = req.body.type === 'reminder' ? 'reminder' : 'invite';
   const msg = { subject: String(req.body.subject || '').slice(0, 300), body: String(req.body.body || '').slice(0, 20000) };
   if (!i.email || !msg.subject.trim() || !msg.body.trim()) {
@@ -312,13 +337,19 @@ app.post('/interviews/:id/reminders', requireAdmin, adminInterview, (req, res) =
 app.get('/interviews/:id/edit', requireAdmin, adminInterview, (req, res) => {
   res.send(V.editForm({ interview: req.interview, options: options(), isNew: false }));
 });
-app.post('/interviews/:id', requireAdmin, adminInterview, (req, res) => {
-  db.update(req.interview.id, formToInterview(req.body, req.interview));
-  res.redirect(`/interviews/${req.interview.id}`);
+app.post('/interviews/:id', requireAdmin, adminInterview, async (req, res) => {
+  const i = db.update(req.interview.id, formToInterview(req.body, req.interview));
+  if (i.status === 'draft') {
+    if (req.body.ready !== '1') return res.redirect(`/interviews/${i.id}?msg=draft-saved`);
+    const msg = await goLive(req, i, req.body.sendInvite === '1');
+    return res.redirect(`/interviews/${i.id}?msg=${msg}`);
+  }
+  res.redirect(`/interviews/${i.id}`);
 });
 app.post('/interviews/:id/duplicate', requireAdmin, adminInterview, (req, res) => {
   const s = req.interview;
   const copy = db.create({
+    status: 'draft', // no email yet: keep the link off until it's filled in
     name: `${s.name} (copy)`,
     email: '',
     subject: s.subject,
@@ -343,6 +374,7 @@ app.post('/interviews/:id/reopen', requireAdmin, adminInterview, (req, res) => {
   res.redirect(`/interviews/${req.interview.id}`);
 });
 app.post('/interviews/:id/mark-submitted', requireAdmin, adminInterview, (req, res) => {
+  if (req.interview.status === 'draft') return res.redirect(`/interviews/${req.interview.id}`);
   db.update(req.interview.id, { status: 'submitted', submittedAt: db.now() });
   res.redirect(`/interviews/${req.interview.id}`);
 });
@@ -618,6 +650,15 @@ setInterval(() => checkReminders().catch((e) => console.error('Reminder check fa
 function interviewee(req, res, next) {
   const i = db.byToken(req.params.token);
   if (!i) return res.status(404).send(V.notFound());
+  if (i.status === 'draft') {
+    // Drafts: the editor gets a read-only preview; everyone else is told it isn't ready
+    if (req.method === 'GET' && !req.params.pid && isAdmin(req)) {
+      res.set('Cache-Control', 'no-store');
+      return res.send(V.intervieweePage(i, { preview: true }));
+    }
+    if (req.method !== 'GET' || req.params.pid) return res.status(409).json({ error: "This interview isn't open yet." });
+    return res.status(404).send(V.notFound("This interview isn't ready yet. Please check back later or contact the editor."));
+  }
   req.interview = i;
   next();
 }

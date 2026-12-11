@@ -178,7 +178,7 @@ label.check input { width: auto; margin: 0; }
 .tag:hover { color: var(--ink); }
 
 /* dashboard */
-.stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 18px; }
+.stats { display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; margin-bottom: 18px; }
 .stat { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; text-decoration: none; color: var(--ink); }
 .stat b { display: block; font: 600 1.7rem var(--serif); }
 .stat span { color: var(--muted); font-size: .85rem; }
@@ -318,3 +318,8 @@ code { font-size: .88em; background: var(--subtle); padding: 1px 5px; border-rad
 .template-qs li.more { list-style: none; }
 .template-pick { border-color: var(--accent); }
 @media (max-width: 600px) { .template-grid { grid-template-columns: 1fr; } }
+
+/* drafts */
+.badge-draft { background: transparent; color: var(--muted); border: 1px dashed var(--handle); padding: 2px 8px; }
+.draft-box { border-style: dashed; border-color: var(--handle); }
+.form-actions { align-items: center; }
