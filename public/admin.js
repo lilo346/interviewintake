@@ -204,6 +204,80 @@
     });
   }
 
+  // ----- Apply a template (existing interview): changes the form only, so nothing is saved until you save -----
+  const applyBox = document.getElementById('template-apply');
+  if (applyBox) {
+    const { templates, answered } = JSON.parse(applyBox.dataset.templates);
+    const select = document.getElementById('apply-select');
+    const buttons = [document.getElementById('apply-replace'), document.getElementById('apply-add')];
+    const status = document.getElementById('apply-status');
+    const FILL = { subject: 'subject', tags: 'tags', intro: 'intro', photoInstructions: 'photo instructions' };
+    const norm = (s) => s.trim().replace(/\s+/g, ' ').toLowerCase();
+    const textOf = (row) => row.querySelector('.q-text').value;
+    const count = (n) => `${n} question${n === 1 ? '' : 's'}`;
+    let undo = null;
+
+    select.addEventListener('change', () => buttons.forEach((b) => (b.disabled = !select.value)));
+
+    const apply = (replace) => {
+      const t = templates.find((x) => x.id === select.value);
+      if (!t) return;
+      const rows = [...qWrap.children];
+      const fields = [...fWrap.children];
+      const values = Object.keys(FILL).map((n) => [n, form.elements[n].value]);
+
+      // A question the interview already has keeps its row, and with it its id and answer
+      const spare = [...rows];
+      const fromTemplate = t.questions.map((q) => {
+        const n = spare.findIndex((r) => norm(textOf(r)) === norm(q.text));
+        return { q, row: n < 0 ? null : spare.splice(n, 1)[0] };
+      });
+      let removed = 0;
+      let kept = 0;
+      if (replace) {
+        qWrap.replaceChildren();
+        fromTemplate.forEach(({ q, row }) => (row ? qWrap.appendChild(row) : addQuestion(q)));
+        spare.forEach((r) => {
+          if (answered.includes(r.dataset.id)) {
+            qWrap.appendChild(r);
+            kept++;
+          } else if (textOf(r).trim()) removed++;
+        });
+      } else {
+        spare.filter((r) => !textOf(r).trim() && !answered.includes(r.dataset.id)).forEach((r) => r.remove());
+        fromTemplate.filter((x) => !x.row).forEach(({ q }) => addQuestion(q));
+      }
+      renumber();
+
+      const filled = Object.keys(FILL).filter((n) => t[n] && !form.elements[n].value.trim());
+      filled.forEach((n) => (form.elements[n].value = t[n]));
+      const labels = new Set(fields.map((r) => norm(r.querySelector('.f-label').value)));
+      const newFields = t.fields.filter((f) => !labels.has(norm(f.label)));
+      newFields.forEach((f) => addField(f));
+
+      const added = fromTemplate.filter((x) => !x.row).length;
+      const parts = [`${count(added)} added`];
+      if (added < fromTemplate.length) parts.push(`${fromTemplate.length - added} already here`);
+      if (removed) parts.push(`${removed} removed`);
+      if (kept) parts.push(`${kept} kept at the end because ${kept === 1 ? 'it has an answer' : 'they have answers'}`);
+      if (filled.length) parts.push(`filled in ${filled.map((n) => FILL[n]).join(', ')}`);
+      if (newFields.length) parts.push(`${newFields.length} custom field${newFields.length === 1 ? '' : 's'} added`);
+      status.querySelector('span').textContent = `“${t.name}” applied: ${parts.join('; ')}. Not saved yet.`;
+      status.hidden = false;
+      undo = () => {
+        qWrap.replaceChildren(...rows);
+        fWrap.replaceChildren(...fields);
+        values.forEach(([n, v]) => (form.elements[n].value = v));
+        renumber();
+        status.hidden = true;
+        select.focus();
+      };
+    };
+    buttons[0].onclick = () => apply(true);
+    buttons[1].onclick = () => apply(false);
+    document.getElementById('apply-undo').onclick = () => undo && undo();
+  }
+
   form.addEventListener('submit', () => {
     document.getElementById('questionsJson').value = JSON.stringify(
       [...qWrap.children].map((r) => ({

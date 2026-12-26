@@ -168,8 +168,17 @@ function formToInterview(body, existing) {
     remindBeforeDeadline: body.remindBeforeDeadline === '1',
   };
   if (existing) {
-    // drop answers to questions that were removed
     const keep = new Set(questions.map((q) => q.id));
+    // Answered while the edit page was open: the editor couldn't know, so the question stays
+    if (typeof body.knownAnswers === 'string') {
+      const known = new Set(body.knownAnswers.split(','));
+      for (const q of existing.questions) {
+        if (keep.has(q.id) || known.has(q.id) || !(existing.answers[q.id] || '').trim()) continue;
+        questions.push(q);
+        keep.add(q.id);
+      }
+    }
+    // drop answers to questions that were removed
     out.answers = Object.fromEntries(Object.entries(existing.answers).filter(([k]) => keep.has(k)));
   }
   return out;
@@ -383,7 +392,7 @@ app.post('/interviews/:id/reminders', requireAdmin, adminInterview, (req, res) =
   res.redirect(`/interviews/${req.interview.id}?msg=reminders-${on ? 'on' : 'off'}`);
 });
 app.get('/interviews/:id/edit', requireAdmin, adminInterview, (req, res) => {
-  res.send(V.editForm({ interview: req.interview, options: options(), isNew: false }));
+  res.send(V.editForm({ interview: req.interview, options: options(), isNew: false, templates: db.templates() }));
 });
 app.post('/interviews/:id', requireAdmin, adminInterview, async (req, res) => {
   const i = db.update(req.interview.id, formToInterview(req.body, req.interview));
