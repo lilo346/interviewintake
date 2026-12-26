@@ -195,6 +195,7 @@
         return;
       }
       const qs = new URLSearchParams({ template: picker.value });
+      if (form.elements.submissionId) qs.set('submission', form.elements.submissionId.value);
       ['name', 'email', 'subject', 'issue', 'tags', 'deadline'].forEach((n) => {
         const v = form.elements[n] && form.elements[n].value.trim();
         if (v && !(form.elements[n].dataset.fromTemplate === v)) qs.set(n, v);

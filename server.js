@@ -3,6 +3,8 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { Readable } = require('stream');
+const { pipeline } = require('stream/promises');
 
 // Minimal .env loader (no extra dependency)
 const envFile = path.join(__dirname, '.env');
@@ -25,6 +27,8 @@ const TV = require('./lib/template-views');
 const X = require('./lib/exporter');
 const WP = require('./lib/wordpress');
 const PV = require('./lib/publish-views');
+const S = require('./lib/submissions');
+const SV = require('./lib/submission-views');
 
 const PORT = process.env.PORT || 3000;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
@@ -188,6 +192,7 @@ function readFilters(query) {
     status: str(query.status),
     tag: str(query.tag),
     group: str(query.group) || 'issue',
+    source: ['interviews', 'invited', 'asked', 'stories'].includes(query.source) ? query.source : '',
   };
 }
 const matches = (value, want) => !want || (want === '__none__' ? !value : value === want);
@@ -195,6 +200,7 @@ function filterInterviews(f) {
   const ql = f.q.toLowerCase();
   return db
     .all()
+    .filter((i) => f.source !== 'stories' && (f.source !== 'asked' || i.submissionId) && (f.source !== 'invited' || !i.submissionId))
     .filter((i) => matches(i.issue, f.issue))
     .filter((i) => matches(i.subject, f.subject))
     .filter((i) => !f.status || i.status === f.status)
@@ -208,12 +214,35 @@ function filterInterviews(f) {
     })
     .sort((a, b) => (b.lastActivityAt || b.updatedAt).localeCompare(a.lastActivityAt || a.updatedAt));
 }
-app.get('/', requireAdmin, (req, res) => {
+// Submissions to show beside the interviews. One that became an interview is shown as that interview.
+function filterSubmissions(all, f) {
+  if (['invited', 'interviews'].includes(f.source) || f.issue || f.subject || f.tag) return [];
+  const ql = f.q.toLowerCase();
+  const started = new Set(db.all().map((i) => i.submissionId));
+  return all
+    .filter((s) => !started.has(s.id))
+    .filter((s) => !f.source || S.isRequest(s) === (f.source === 'asked'))
+    .filter((s) => !f.status || s.status === f.status)
+    .filter((s) => !ql || [s.title, s.name, s.email, s.type_name].join(' ').toLowerCase().includes(ql));
+}
+app.get('/', requireAdmin, async (req, res) => {
   const f = readFilters(req.query);
+  let subs = [];
+  let submissionsError = '';
+  if (S.configured()) {
+    try {
+      subs = await S.list();
+    } catch (err) {
+      submissionsError = err.message;
+    }
+  }
+  const matching = filterSubmissions(subs, f);
+  // Declined ones stay out of the way unless you look for them
+  const submissions = f.status || f.q ? matching : matching.filter((s) => s.status !== 'declined');
   const all = db.all();
   const counts = { total: all.length, draft: 0, not_started: 0, opened: 0, in_progress: 0, submitted: 0 };
   all.forEach((i) => (counts[i.status] = (counts[i.status] || 0) + 1));
-  res.send(V.dashboard({ interviews: filterInterviews(f), filters: f, options: options(), counts, linkFor: linkFor(req) }));
+  res.send(V.dashboard({ interviews: filterInterviews(f), submissions, hiddenDeclined: matching.length - submissions.length, newSubmissions: filterSubmissions(subs, readFilters({ status: 'new' })).length, connected: S.configured(), submissionsError, filters: f, options: options(), counts, linkFor: linkFor(req) }));
 });
 
 // Export many interviews (an issue, a subject, or whatever the dashboard filters show)
@@ -230,7 +259,19 @@ app.get('/export.zip', requireAdmin, async (req, res) => {
   await X.collectionZip(res, title, list);
 });
 
-app.get('/interviews/new', requireAdmin, (req, res) => {
+app.get('/interviews/new', requireAdmin, async (req, res) => {
+  let submission = null;
+  const sid = submissionId(req.query.submission);
+  if (sid) {
+    const started = S.interviewFor(sid);
+    if (started) return res.redirect(`/interviews/${started.id}`);
+    try {
+      submission = await S.get(sid);
+    } catch (err) {
+      return submissionProblem(res, err);
+    }
+  }
+  const from = submission ? S.prefill(submission) : {};
   const templates = db.templates();
   const q = (k) => (typeof req.query[k] === 'string' ? req.query[k].trim().slice(0, 200) : '');
   let templateId = q('template') || db.defaultTemplateId();
@@ -240,23 +281,23 @@ app.get('/interviews/new', requireAdmin, (req, res) => {
     templateId = t ? t.id : 'blank';
   }
   const blank = {
-    name: q('name'),
-    email: q('email'),
+    name: q('name') || from.name || '',
+    email: q('email') || from.email || '',
     issue: q('issue'),
     deadline: /^\d{4}-\d{2}-\d{2}$/.test(q('deadline')) ? q('deadline') : '',
-    subject: q('subject') || (t && t.subject) || '',
+    subject: q('subject') || from.subject || (t && t.subject) || '',
     tags: q('tags') ? parseTags(q('tags')) : [...((t && t.tags) || [])],
     maxPhotos: t ? t.maxPhotos : 10,
     intro: t ? t.intro : '',
     photoInstructions: t ? t.photoInstructions : '',
     questions: t ? t.questions.map((x) => ({ ...x, id: db.newId(4) })) : [],
-    fields: t ? (t.fields || []).map((f) => ({ ...f })) : [],
+    fields: [...(from.fields || []), ...(t ? (t.fields || []).map((f) => ({ ...f })) : [])],
   };
   const fromTemplate = {
-    subject: !q('subject') && t && t.subject ? t.subject : '',
+    subject: !q('subject') && !from.subject && t && t.subject ? t.subject : '',
     tags: !q('tags') && t && (t.tags || []).length ? t.tags.join(', ') : '',
   };
-  res.send(V.editForm({ interview: blank, options: options(), isNew: true, templates, templateId, fromTemplate }));
+  res.send(V.editForm({ interview: blank, options: options(), isNew: true, templates, templateId, fromTemplate, submission }));
 });
 // Turn a draft into a live interview (link on), optionally emailing the invitation. Returns the flash code.
 async function goLive(req, i, sendInvite) {
@@ -271,7 +312,14 @@ async function goLive(req, i, sendInvite) {
 }
 app.post('/interviews', requireAdmin, async (req, res) => {
   const draft = req.body.ready === '0';
-  const i = db.create({ ...formToInterview(req.body), ...(draft ? { status: 'draft' } : {}) });
+  const sid = submissionId(req.body.submissionId);
+  const started = sid && S.interviewFor(sid); // e.g. the form was sent twice
+  if (started) return res.redirect(`/interviews/${started.id}`);
+  const i = db.create({ ...formToInterview(req.body), ...(draft ? { status: 'draft' } : {}), ...(sid ? { submissionId: sid } : {}) });
+  if (sid) {
+    // The interview matters more than this label, so a problem here doesn't stop it
+    await S.update(sid, { status: 'accepted' }).catch((err) => console.error('Could not mark submission as accepted:', err.message));
+  }
   if (draft) return res.redirect(`/interviews/${i.id}?msg=draft-saved`);
   const msg = await goLive(req, i, req.body.sendInvite === '1');
   res.redirect(`/interviews/${i.id}${msg && msg !== 'ready' ? `?msg=${msg}` : ''}`);
@@ -401,6 +449,57 @@ app.get('/interviews/:id/export.md', requireAdmin, adminInterview, (req, res) =>
   res.attachment(`${slug(req.interview.name)}-interview.md`).type('text/markdown').send(X.toMarkdown(req.interview));
 });
 app.get('/interviews/:id/download.zip', requireAdmin, adminInterview, (req, res) => X.interviewZip(res, req.interview));
+
+// ---------- Submissions from the contributor site ----------
+function submissionId(v) {
+  const n = Number(v);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+function submissionProblem(res, err) {
+  if (!(err instanceof S.SubmissionsError)) console.error('Submission request failed:', err);
+  res.status(err.status || 500).send(SV.problem(err instanceof S.SubmissionsError ? err.message : 'Something went wrong. Try again in a few minutes.'));
+}
+app.get('/submissions/photos/:pid(\\d+)', requireAdmin, async (req, res) => {
+  try {
+    const query = req.query.preview ? '?preview=1' : req.query.download ? '?download=1' : '';
+    const r = await S.photo(req.params.pid, query);
+    const type = r.headers.get('content-type') || '';
+    if (!/^image\/(jpeg|png|webp)$/.test(type)) return res.sendStatus(502);
+    res.set('Content-Type', type);
+    for (const h of ['content-length', 'content-disposition']) if (r.headers.get(h)) res.set(h, r.headers.get(h));
+    res.set('Cache-Control', 'private, max-age=3600');
+    await pipeline(Readable.fromWeb(r.body), res);
+  } catch (err) {
+    if (res.headersSent) res.destroy();
+    else res.sendStatus(err.status || 502);
+  }
+});
+app.get('/submissions/:sid(\\d+)', requireAdmin, async (req, res) => {
+  try {
+    const s = await S.get(req.params.sid);
+    res.send(SV.detail({ s, interview: S.interviewFor(s.id), flash: req.query.msg === 'saved' ? { text: 'Saved.' } : null }));
+  } catch (err) {
+    submissionProblem(res, err);
+  }
+});
+app.post('/submissions/:sid(\\d+)', requireAdmin, async (req, res) => {
+  const { status, destination, notes } = req.body;
+  if (!Object.hasOwn(S.STATUS, status) || !Object.hasOwn(S.DESTINATIONS, destination)) return res.status(400).send(SV.problem("That choice isn't available. Nothing was saved."));
+  try {
+    await S.update(req.params.sid, { status, destination, notes: String(notes || '') });
+    res.redirect(`/submissions/${req.params.sid}?msg=saved`);
+  } catch (err) {
+    submissionProblem(res, err);
+  }
+});
+app.post('/submissions/:sid(\\d+)/delete', requireAdmin, async (req, res) => {
+  try {
+    await S.remove(req.params.sid);
+    res.redirect('/');
+  } catch (err) {
+    submissionProblem(res, err);
+  }
+});
 
 // ---------- WordPress ----------
 function wpOptions(body) {
@@ -552,7 +651,7 @@ function renderSettings(req, res, flash) {
   res.send(EV.settingsPage({ s: mail.settings(), flash, cronUrl: cronUrl(req), lastRun: db.getSettings().lastReminderCheck }));
 }
 app.get('/settings', requireAdmin, (req, res) => {
-  const msgs = { saved: { text: 'Settings saved.' }, reset: { text: 'Email wording reset to the original.' }, 'wp-removed': { text: 'WordPress disconnected.' } };
+  const msgs = { saved: { text: 'Settings saved.' }, reset: { text: 'Email wording reset to the original.' }, 'wp-removed': { text: 'WordPress disconnected.' }, 'contrib-removed': { text: 'Contributor site disconnected.' } };
   renderSettings(req, res, msgs[req.query.msg]);
 });
 app.post('/settings', requireAdmin, (req, res) => {
@@ -597,6 +696,33 @@ app.post('/settings/wordpress', requireAdmin, async (req, res) => {
 app.post('/settings/wordpress/remove', requireAdmin, (req, res) => {
   db.saveSettings({ wpUrl: '', wpUser: '', wpAppPassword: '' });
   res.redirect('/settings?msg=wp-removed');
+});
+app.post('/settings/contributor', requireAdmin, async (req, res) => {
+  let url;
+  try {
+    url = new URL(String(req.body.contribUrl || '').trim());
+  } catch {
+    return renderSettings(req, res, { error: true, text: "That contributor site address isn't valid. It should look like https://contributor.yourmagazine.com" });
+  }
+  // The key must not travel unencrypted, except to this same computer when testing
+  if (url.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(url.hostname)) {
+    return renderSettings(req, res, { error: true, text: 'The contributor site address must start with https://' });
+  }
+  const key = String(req.body.contribKey || '').trim().slice(0, 200);
+  if (!key && url.origin !== S.config().url) {
+    return renderSettings(req, res, { error: true, text: 'Paste the connection key as well when you change the address.' });
+  }
+  db.saveSettings({ contribUrl: url.origin, ...(key ? { contribKey: key } : {}) });
+  try {
+    const n = (await S.list()).length;
+    renderSettings(req, res, { text: `Contributor site connected. It has ${n} submission${n === 1 ? '' : 's'}.` });
+  } catch (err) {
+    renderSettings(req, res, { error: true, text: `Saved, but the connection test failed: ${err.message}` });
+  }
+});
+app.post('/settings/contributor/remove', requireAdmin, (req, res) => {
+  db.saveSettings({ contribUrl: '', contribKey: '' });
+  res.redirect('/settings?msg=contrib-removed');
 });
 app.post('/settings/reset-templates', requireAdmin, (req, res) => {
   const d = mail.DEFAULTS;

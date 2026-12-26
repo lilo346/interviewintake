@@ -76,3 +76,12 @@ The app sleeps when nobody is using it, so set up an **hourly scheduled job** th
 ## Hosting
 
 All data lives in `DATA_DIR` (a `db.json` file plus an `uploads/` folder), so **back up that folder**. Make sure your host keeps it between deploys (a persistent disk/volume). Run behind HTTPS in production: anyone with an interview link can open it, so links should only travel over HTTPS.
+
+## Contributor submissions
+
+The dashboard can also show stories and feature requests from the contributor site.
+
+1. In the contributor site's admin, open **Connection** and press **Make a key**.
+2. Here, open **Settings → Contributor submissions**, paste the site address and the key, and save.
+
+Submissions stay stored on the contributor site. **Start interview** on a submission opens a new interview with their details filled in, links the two, and marks the submission as accepted. If the contributor site can't be reached, interviews keep working.
