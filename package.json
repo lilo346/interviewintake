@@ -1,0 +1,9 @@
+{
+  "name": "otaku-interview-redirect",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Redirects the old Otaku Asylum interview site to Notice Me Magazine's",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" }
+}
