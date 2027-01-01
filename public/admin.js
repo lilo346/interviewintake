@@ -200,8 +200,16 @@
         const v = form.elements[n] && form.elements[n].value.trim();
         if (v && !(form.elements[n].dataset.fromTemplate === v)) qs.set(n, v);
       });
+      // Notes can be too long for the address, so changed ones are carried over in this tab
+      const notes = form.elements.notes;
+      if (notes && notes.value !== notes.defaultValue) sessionStorage.setItem('new-interview-notes', notes.value);
       location.href = '/interviews/new?' + qs.toString();
     });
+    const kept = sessionStorage.getItem('new-interview-notes');
+    if (kept !== null) {
+      form.elements.notes.value = kept;
+      sessionStorage.removeItem('new-interview-notes');
+    }
   }
 
   // ----- Apply a template (existing interview): changes the form only, so nothing is saved until you save -----

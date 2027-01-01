@@ -158,7 +158,7 @@ function formToInterview(body, existing) {
     deadline: /^\d{4}-\d{2}-\d{2}$/.test(body.deadline || '') ? body.deadline : '',
     intro: String(body.intro || '').slice(0, 10000),
     photoInstructions: String(body.photoInstructions || '').slice(0, 5000),
-    notes: String(body.notes || '').slice(0, 10000),
+    notes: String(body.notes || '').replace(/\r\n/g, '\n').slice(0, 100000), // long enough for a whole submitted story
     maxPhotos,
     questions,
     fields,
@@ -297,6 +297,7 @@ app.get('/interviews/new', requireAdmin, async (req, res) => {
     subject: q('subject') || from.subject || (t && t.subject) || '',
     tags: q('tags') ? parseTags(q('tags')) : [...((t && t.tags) || [])],
     maxPhotos: t ? t.maxPhotos : 10,
+    notes: from.notes || '',
     intro: t ? t.intro : '',
     photoInstructions: t ? t.photoInstructions : '',
     questions: t ? t.questions.map((x) => ({ ...x, id: db.newId(4) })) : [],
