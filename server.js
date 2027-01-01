@@ -29,6 +29,7 @@ const WP = require('./lib/wordpress');
 const PV = require('./lib/publish-views');
 const S = require('./lib/submissions');
 const SV = require('./lib/submission-views');
+const IW = require('./lib/intro-writer');
 
 const PORT = process.env.PORT || 3000;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
@@ -545,6 +546,16 @@ async function renderWpPage(req, res, extra = {}) {
 app.get('/interviews/:id/wordpress', requireAdmin, adminInterview, (req, res) => {
   if (!WP.configured()) return res.redirect('/settings#wordpress');
   renderWpPage(req, res);
+});
+// Draft the opening paragraph with Hostinger AI. The page starts it, then asks until it's ready.
+app.post('/interviews/:id/intro-draft', requireAdmin, adminInterview, (req, res) => {
+  if (!WP.configured()) return res.json({ state: 'failed', error: 'Connect WordPress in Settings first.' });
+  if (!IW.hasMaterial(req.interview)) return res.json({ state: 'failed', error: 'There are no notes or answers to work from yet.' });
+  IW.start(req.interview, String(req.body.tone || ''));
+  res.json({ state: 'writing' });
+});
+app.get('/interviews/:id/intro-draft', requireAdmin, adminInterview, (req, res) => {
+  res.set('Cache-Control', 'no-store').json(IW.status(req.interview.id));
 });
 app.post('/interviews/:id/wordpress', requireAdmin, adminInterview, async (req, res) => {
   if (!WP.configured()) return res.redirect('/settings#wordpress');
