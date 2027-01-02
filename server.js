@@ -43,10 +43,21 @@ const SECRET = db.secret();
 const app = express();
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
+function wordpressOrigin() {
+  try {
+    const { protocol, origin } = new URL(WP.config().url);
+    return /^https?:$/.test(protocol) ? origin : '';
+  } catch {
+    return '';
+  }
+}
 app.use((req, res, next) => {
   res.set('X-Content-Type-Options', 'nosniff');
   res.set('Referrer-Policy', 'no-referrer'); // don't leak private interview links
-  res.set('X-Frame-Options', 'DENY');
+  // Only the connected WordPress site may show the editor's pages inside its dashboard. Interviewee pages can't be framed at all.
+  const host = /^\/(i|cron)(\/|$)/i.test(req.path) ? '' : wordpressOrigin();
+  if (host) res.set('Content-Security-Policy', `frame-ancestors ${host}`);
+  else res.set('X-Frame-Options', 'DENY');
   next();
 });
 app.use((req, res, next) => {
